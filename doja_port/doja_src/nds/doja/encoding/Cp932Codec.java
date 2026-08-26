@@ -1,0 +1,212 @@
+package nds.doja.encoding;
+
+import com.sun.cldc.io.ResourceInputStream;
+import java.io.DataInputStream;
+
+/** Compact, deterministic CP932 decoder/encoder for DoJa's default SJIS text. */
+public final class Cp932Codec {
+    private static final int MAGIC = 0x444A4332;
+    private static final char REPLACEMENT = '\u3013';
+
+    private static char[] single;
+    private static char[] doubleByte;
+    private static char[] reverseUnicode;
+    private static char[] reverseSjis;
+    private static boolean loaded;
+
+    private Cp932Codec() {
+    }
+
+    public static boolean isLead(int value) {
+        return (value >= 0x81 && value <= 0x9F)
+            || (value >= 0xE0 && value <= 0xFC);
+    }
+
+    public static boolean isTrail(int value) {
+        return (value >= 0x40 && value <= 0x7E)
+            || (value >= 0x80 && value <= 0xFC);
+    }
+
+    public static char decodeSingle(int value) {
+        ensureLoaded();
+        if (single == null) {
+            return value >= 0 && value <= 0x7F ? (char)value : REPLACEMENT;
+        }
+        return single[value & 0xFF];
+    }
+
+    public static char decodePair(int lead, int trail) {
+        ensureLoaded();
+        if (doubleByte == null || !isLead(lead) || !isTrail(trail)) {
+            return REPLACEMENT;
+        }
+        int leadIndex = lead <= 0x9F ? lead - 0x81 : 31 + lead - 0xE0;
+        int trailIndex = trail <= 0x7E ? trail - 0x40 : 63 + trail - 0x80;
+        int index = leadIndex * 188 + trailIndex;
+        if (index < 0 || index >= doubleByte.length) {
+            return REPLACEMENT;
+        }
+        return doubleByte[index];
+    }
+
+    /** Returns one byte, a packed two-byte value, or -1 when unmappable. */
+    public static int encode(char value) {
+        ensureLoaded();
+        if (reverseUnicode == null) {
+            return value <= 0x7F ? value : -1;
+        }
+        int low = 0;
+        int high = reverseUnicode.length - 1;
+        while (low <= high) {
+            int mid = (low + high) >>> 1;
+            char current = reverseUnicode[mid];
+            if (current == value) {
+                return reverseSjis[mid];
+            }
+            if (current < value) {
+                low = mid + 1;
+            } else {
+                high = mid - 1;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * Safety net for strings that were created as one-byte characters before
+     * the default encoding was initialized. Proper Unicode strings are returned
+     * unchanged; raw CP932 byte strings are decoded once for drawing/measurement.
+     */
+    public static String normalizeForDisplay(String text) {
+        if (text == null || text.length() == 0) {
+            return text;
+        }
+        boolean rawPair = false;
+        int i;
+        for (i = 0; i < text.length(); i++) {
+            int value = text.charAt(i);
+            if (value > 0xFF) {
+                return text;
+            }
+            if (isLead(value) && i + 1 < text.length()) {
+                int trail = text.charAt(i + 1);
+                if (trail <= 0xFF && isTrail(trail)) {
+                    rawPair = true;
+                    break;
+                }
+            }
+        }
+        if (!rawPair) {
+            return text;
+        }
+
+        char[] out = new char[text.length()];
+        int inPos = 0;
+        int outPos = 0;
+        while (inPos < text.length()) {
+            int first = text.charAt(inPos++) & 0xFF;
+            if (isLead(first) && inPos < text.length()) {
+                int second = text.charAt(inPos) & 0xFF;
+                if (isTrail(second)) {
+                    inPos++;
+                    out[outPos++] = decodePair(first, second);
+                    continue;
+                }
+            }
+            out[outPos++] = decodeSingle(first);
+        }
+        return new String(out, 0, outPos);
+    }
+
+    private static void ensureLoaded() {
+        if (loaded) {
+            return;
+        }
+        loaded = true;
+        DataInputStream input = null;
+        try {
+            System.out.println("CP932 ROM: begin");
+            input = new DataInputStream(new ResourceInputStream("doja/cp932.tbl"));
+            if (input.readInt() != MAGIC || input.readUnsignedShort() != 1) {
+                input.close();
+                System.out.println("CP932 ROM: bad header");
+                return;
+            }
+            int singleCount = input.readUnsignedShort();
+            int doubleCount = input.readUnsignedShort();
+            int reverseCount = input.readUnsignedShort();
+            if (singleCount != 256 || doubleCount != 11280 || reverseCount <= 0) {
+                input.close();
+                System.out.println("CP932 ROM: bad dimensions");
+                return;
+            }
+            single = new char[singleCount];
+            doubleByte = new char[doubleCount];
+            reverseUnicode = new char[reverseCount];
+            reverseSjis = new char[reverseCount];
+
+            /* v69: bulk reads avoid tens of thousands of readChar() native
+             * crossings during first text render. */
+            readCharArray(input, single);
+            readCharArray(input, doubleByte);
+            readCharPairs(input, reverseUnicode, reverseSjis);
+            input.close();
+            input = null;
+            System.out.println("CP932 ROM: READY");
+        } catch (Throwable error) {
+            single = null;
+            doubleByte = null;
+            reverseUnicode = null;
+            reverseSjis = null;
+            System.out.println("CP932 ROM: FAIL");
+            System.out.println(error.toString());
+            try {
+                if (input != null) {
+                    input.close();
+                }
+            } catch (Exception closeIgnored) {
+            }
+        }
+    }
+
+    private static void readCharArray(DataInputStream input, char[] target)
+            throws java.io.IOException {
+        byte[] block = new byte[1024];
+        int out = 0;
+        while (out < target.length) {
+            int count = target.length - out;
+            if (count > block.length / 2) count = block.length / 2;
+            int bytes = count * 2;
+            input.readFully(block, 0, bytes);
+            int p = 0;
+            int i;
+            for (i = 0; i < count; i++) {
+                target[out++] = (char)(((block[p] & 0xFF) << 8)
+                                       | (block[p + 1] & 0xFF));
+                p += 2;
+            }
+        }
+    }
+
+    private static void readCharPairs(DataInputStream input, char[] left, char[] right)
+            throws java.io.IOException {
+        byte[] block = new byte[1024];
+        int out = 0;
+        while (out < left.length) {
+            int count = left.length - out;
+            if (count > block.length / 4) count = block.length / 4;
+            int bytes = count * 4;
+            input.readFully(block, 0, bytes);
+            int p = 0;
+            int i;
+            for (i = 0; i < count; i++) {
+                left[out] = (char)(((block[p] & 0xFF) << 8)
+                                   | (block[p + 1] & 0xFF));
+                right[out] = (char)(((block[p + 2] & 0xFF) << 8)
+                                    | (block[p + 3] & 0xFF));
+                out++;
+                p += 4;
+            }
+        }
+    }
+}

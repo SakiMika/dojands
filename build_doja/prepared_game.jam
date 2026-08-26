@@ -1,0 +1,17 @@
+AppName = ﾓﾝｽﾀｰﾊﾝﾀｰi for SH
+AppVer = 1.0.0
+PackageURL = http://game.capcom.jp/sh/i/mh/up/appli_904i/mhi_9.jar
+AppSize = 855930
+AppClass = main
+AppParam = 10000i/mh/
+SPsize = 56320
+ProfileVer = DoJa-5.0
+DoJaPortBuild = v169-monster-hunter
+NDSOuterCompression = LZ77
+CPName = (C)CAPCOM
+DrawArea = 240x320
+LastModified = Fri, 23 Mar 2007 13:36:41
+MessageCode = 0000000000
+TargetDevice = SH904i
+TrustedAPID = 00000000000
+UseNetwork = http
